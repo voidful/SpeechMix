@@ -50,6 +50,10 @@ audio/002.flac,The next sentence.
 Paths are resolved relative to the CSV first. Absolute paths and existing
 working-directory paths also work. Audio is mixed to mono at 16 kHz.
 By default, only clips strictly between 1 and 20 seconds are retained.
+The preview lists excluded recordings with their CSV line, filename and
+duration on stderr. It also warns if every sample after mono conversion
+is zero. Silence alone does not discard a recording. Check the transcript
+and listen to the clip before using it for training.
 The checker previews one recording, but training requires two distinct
 usable paths at minimum. Ten percent of paths (rounded up) are held out
 using seed 42. Repeated paths stay together. Remove duplicate recordings

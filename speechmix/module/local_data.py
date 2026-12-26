@@ -3,6 +3,7 @@ import argparse
 import csv
 import math
 import random
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -49,10 +50,16 @@ def read_pairs(csv_path, max_seconds=20, decode=False):
                 if info.frames <= 0:
                     raise ValueError("empty audio")
                 if decode:
-                    load_audio(path)
+                    audio = load_audio(path)
+                    if not np.any(audio):
+                        print(f"{where}: {path.name}: silent recording after mono mixdown "
+                              "(all samples are zero)", file=sys.stderr)
             except (OSError, RuntimeError, ValueError) as exc:
                 raise ValueError(f"{where}: cannot decode {path}: {exc}") from exc
             if max_seconds and not RATE < math.ceil(info.frames * RATE / info.samplerate) < max_seconds * RATE:
+                if decode:
+                    print(f"{where}: {path.name}: excluded {info.frames / info.samplerate:.4f}s "
+                          f"(expected 1s < duration < {max_seconds}s after resampling)", file=sys.stderr)
                 excluded += 1
                 continue
             rows.append({"path": str(path.resolve()), "text": row["text"]})

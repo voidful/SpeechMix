@@ -23,6 +23,21 @@ class TestLocalData(unittest.TestCase):
         with self.csv.open('w', encoding='utf-8-sig', newline='') as out:
             csv.writer(out).writerows([['path', 'text']] + rows)
 
+    def test_preview_identifies_exclusions_and_zero_mixdown(self):
+        import contextlib
+        import io
+
+        x = np.full(16000, .25)
+        sf.write(self.csv.parent / "靜.wav", np.stack([x, -x], axis=1), 8000)
+        sf.write(self.csv.parent / "短.wav", x[:8000], 8000)
+        self.write([["靜.wav", "check"], ["短.wav", "short"]])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rows, excluded = read_pairs(self.csv, decode=True)
+        self.assertEqual((len(rows), excluded), (1, 1))
+        self.assertIn("pairs.csv:2: 靜.wav: silent recording", err.getvalue())
+        self.assertIn("pairs.csv:3: 短.wav: excluded 1.0000s", err.getvalue())
+
     def test_examples(self):
         rows, excluded = read_pairs(root / 'example/pairs.csv', decode=True)
         self.assertEqual((len(rows), excluded), (2, 0))

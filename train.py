@@ -1,18 +1,16 @@
 import argparse
 import os
+import hashlib
+import inspect
+import json
 import sys
 from dataclasses import dataclass
 from typing import Dict, List, Union, Optional
 
-import asrp
 import torch
-import torchaudio
-from datasets import load_dataset, Audio, load_from_disk
+from datasets import load_dataset, Audio, Dataset, DatasetDict, load_from_disk
 from torch.nn.utils.rnn import pad_sequence
 from transformers import Trainer, TrainingArguments, EarlyStoppingCallback, AutoTokenizer
-from speechmix.module.utility import FreezingCallback
-
-import speechmix
 
 
 def create_self_decoder_input(decoder_model, tokenizer, input_sent, device):
@@ -36,10 +34,7 @@ def create_self_decoder_input(decoder_model, tokenizer, input_sent, device):
 
 def main(arg=None):
     def prepare_dataset_custom(batch, input_text_prompt='', selftype=False):
-        path = batch["path"]
-        speech, sampling_rate = torchaudio.load(path)
-        resampler = torchaudio.transforms.Resample(orig_freq=sampling_rate, new_freq=16_000)
-        batch["input_values"] = resampler.forward(speech.squeeze(0)).numpy()
+        batch["input_values"] = load_audio(batch["path"])
         batch["lengths"] = len(batch["input_values"])
         sent = batch["text"].lower()
         decoder_input, decoder_target = create_self_decoder_input(
@@ -171,7 +166,9 @@ def main(arg=None):
         parser.add_argument('--down_scale', default=8, type=int)
         parser.add_argument('--weighted_sum', action='store_true')
         parser.add_argument('--fixed_parameters', action='store_true')
-        parser.add_argument("--custom_set", type=str)
+        parser.add_argument("--custom_set", help="Local path,text CSV")
+        parser.add_argument("--seed", type=int, default=42, help="Local split and trainer seed")
+        parser.add_argument("--num_proc", type=int, default=1, help="Dataset preprocessing workers")
         parser.add_argument("--max_input_length_in_sec", default=20, type=int)
         parser.add_argument("--group_by_length", action="store_true")
         parser.add_argument('--fixed_except', nargs='+',
@@ -186,6 +183,15 @@ def main(arg=None):
         return input_args, other_arg
 
     input_args, other_arg = parse_args(sys.argv[1:]) if arg is None else parse_args(arg)
+    import asrp
+    import speechmix
+    from speechmix.module.utility import FreezingCallback
+    from speechmix.module.local_data import load_audio, read_pairs, split_pairs
+
+    if 'custom_set' in input_args:
+        pairs, excluded = read_pairs(input_args['custom_set'], input_args['max_input_length_in_sec'])
+        train_rows, valid_rows = split_pairs(pairs, input_args['seed'])
+        print(f"Local pairs: {len(train_rows)} train, {len(valid_rows)} validation, {excluded} excluded")
     print("input_args", input_args)
     if input_args['SpeechMixEED']:
         model_type = "SpeechMixEED"
@@ -227,34 +233,29 @@ def main(arg=None):
     # selftype = ('SpeechMixSelf' in model_type or 'SpeechMixGAN' in model_type)
     selftype = 'SpeechMixSelf' in model_type
     if 'custom_set' in input_args:
-        cache_file_train = f"{input_args['custom_set']}_hf_train.data"
-        if input_args['cache'] and os.path.isdir(cache_file_train):
-            train_ds = load_dataset('csv', data_files=input_args['custom_set'])['train']
-            train_ds = train_ds.load_from_disk(cache_file_train)
-        else:
-            dataset = load_dataset('csv', data_files=input_args['custom_set'], cache_dir='./.cache')
-            dataset = dataset['train']
-            dataset = dataset.train_test_split(test_size=0.1)
-            train_ds = dataset['train']
-            train_ds = train_ds.map(prepare_dataset_custom, num_proc=input_args["num_proc"],
-                                    fn_kwargs={"selftype": selftype, "input_text_prompt": input_args.get("prompt", "")})
-            train_ds.save_to_disk(cache_file_train)
+        # Cache both splits together. Never reuse the old independently sampled files.
+        cache_dir = None
+        if input_args['cache']:
+            files = [(row['path'], row['text'], os.stat(row['path']).st_mtime_ns,
+                      os.stat(row['path']).st_size) for row in pairs]
+            key = json.dumps([files, input_args], sort_keys=True).encode('utf-8')
+            cache_dir = os.path.join('.cache', 'pairs-' + hashlib.sha256(key).hexdigest())
 
-        cache_file_test = f"{input_args['custom_set']}_hf_test.data"
-        if input_args['cache'] and os.path.isdir(cache_file_test):
-            valid_ds = load_dataset('csv', data_files=input_args['custom_set'])['train']
-            valid_ds = valid_ds.load_from_disk(cache_file_test)
+        if cache_dir and os.path.isfile(os.path.join(cache_dir, 'dataset_dict.json')):
+            splits = load_from_disk(cache_dir)
         else:
-            dataset = load_dataset('csv', data_files=input_args['custom_set'], cache_dir='./.cache')
-            dataset = dataset['train']
-            dataset = dataset.train_test_split(test_size=0.1)
-            valid_ds = dataset['test']
-            valid_ds = valid_ds.map(prepare_dataset_custom, num_proc=input_args["num_proc"],
-                                    fn_kwargs={"selftype": selftype, "input_text_prompt": input_args.get("prompt", "")})
-            valid_ds.save_to_disk(cache_file_test)
+            splits = DatasetDict({
+                name: Dataset.from_dict({k: [r[k] for r in rows] for k in ('path', 'text')})
+                for name, rows in [('train', train_rows), ('validation', valid_rows)]
+            })
+            splits = splits.map(prepare_dataset_custom, num_proc=input_args["num_proc"],
+                                fn_kwargs={"selftype": selftype, "input_text_prompt": input_args.get("prompt", "")})
+            if cache_dir:
+                splits.save_to_disk(cache_dir)
+        train_ds, valid_ds = splits['train'], splits['validation']
     else:
         cache_path_train = f'./train_ds_{input_args["dataset"]}_{model_type}_{input_args["speech_model_config"]}_{input_args["nlp_model_config"]}_{input_args["field"]}_{input_args["train_split"]}.parquet'
-        cache_path_valid = f'./valid_ds_{input_args["dataset"]}_{model_type}_{input_args["speech_model_config"]}_{input_args["nlp_model_config"]}_{input_args["field"]}_{input_args["train_split"]}.parquet'
+        cache_path_valid = f'./valid_ds_{input_args["dataset"]}_{model_type}_{input_args["speech_model_config"]}_{input_args["nlp_model_config"]}_{input_args["field"]}_{input_args["test_split"]}.parquet'
         if input_args['cache'] and os.path.exists(cache_path_train) and os.path.exists(cache_path_valid):
             train_ds = load_from_disk(cache_path_train)
             valid_ds = load_from_disk(cache_path_valid)
@@ -288,15 +289,21 @@ def main(arg=None):
     data_collator = DataCollatorWithPadding(tokenizer=model.tokenizer, padding=True,
                                             selftype=selftype)
 
+    params = inspect.signature(TrainingArguments).parameters
+    options = {"eval_strategy" if "eval_strategy" in params else "evaluation_strategy": "steps"}
+    if "group_by_length" in params:
+        options["group_by_length"] = input_args["group_by_length"]
+    elif input_args["group_by_length"]:
+        options["train_sampling_strategy"] = "group_by_length"
     training_args = TrainingArguments(
         output_dir=f"./{input_args['speech_model_config']}_{input_args['nlp_model_config']}_{model_type}_{input_args.get('notes', '')}",
         per_device_train_batch_size=int(input_args['batch']),
         per_device_eval_batch_size=int(input_args['batch']),
         gradient_accumulation_steps=int(input_args['grad_accum']),
         eval_accumulation_steps=2,
-        group_by_length=input_args["group_by_length"],
+        seed=input_args["seed"],
         optim="adafactor",
-        evaluation_strategy="steps",
+        **options,
         load_best_model_at_end=True,
         fp16=input_args.get('fp16', True),
         num_train_epochs=input_args.get('epoch', 10),
@@ -312,6 +319,7 @@ def main(arg=None):
     # some trainer problem - save all logistics on compute_metrics, cause out of memory, fix:argmax first;
     # dynamic padding on past key value, cause index error, fix: return only loss and logist
     # group_by_length took lots of time during preprocessing
+    processor_arg = "processing_class" if "processing_class" in inspect.signature(Trainer).parameters else "tokenizer"
     trainer = Trainer(
         model=model,
         args=training_args,
@@ -319,7 +327,7 @@ def main(arg=None):
         train_dataset=train_ds,
         eval_dataset=valid_ds,
         data_collator=data_collator,
-        tokenizer=model.tokenizer,
+        **{processor_arg: model.tokenizer},
         callbacks=[EarlyStoppingCallback(early_stopping_patience=20)],
     )
 

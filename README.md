@@ -25,8 +25,51 @@ git clone and cd into this project.
 pip install -e .
 ```
 
-## Name the project(!important)
-WANDB_PROJECT=amazing
+## Try a pair of recordings offline
+
+From the repository root, decode the two eSpeak examples and preview the split.
+Only the audio dependencies are needed for this check.
+
+```bash
+python -m pip install numpy scipy soundfile
+python speechmix/module/local_data.py example/pairs.csv
+```
+
+Expect two usable pairs, one training item, one validation item and zero
+overlapping paths. These short synthetic clips exercise the input pipeline.
+They are too small to evaluate a speech model.
+
+For your own data, create a UTF-8 CSV like [example/pairs.csv](example/pairs.csv).
+
+```csv
+path,text
+audio/001.wav,"A short sentence, with a pause."
+audio/002.flac,The next sentence.
+```
+
+Paths are resolved relative to the CSV first. Absolute paths and existing
+working-directory paths also work. Audio is mixed to mono at 16 kHz.
+By default, only clips strictly between 1 and 20 seconds are retained.
+The checker previews one recording, but training requires two distinct
+usable paths at minimum. Ten percent of paths (rounded up) are held out
+using seed 42. Repeated paths stay together. Remove duplicate recordings
+with different filenames and plan speaker splits separately.
+
+### Train on local files
+
+Install the full project first. This command needs the speech and language
+model weights. Use your own corpus in place of `my-pairs.csv`.
+
+```bash
+python speechmix/module/local_data.py my-pairs.csv --seed 42
+python train.py --custom_set my-pairs.csv --seed 42 --num_proc 1 \
+  --speech_model_config wav2vec2 --nlp_model_config facebook/bart-base \
+  --SpeechMixEED --batch 2 --epoch 1 --lr 4e-5
+```
+
+The local split cache is opt-in with `--cache`. It contains paths, audio
+features and transcripts under `.cache/`. Do not share it with private data.
+Set `WANDB_PROJECT` only when using `--wandb`.
 
 ## base
 ```shell

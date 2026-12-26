@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Union
 
 import torch
-import torchaudio
+from .local_data import load_audio
 from transformers import Wav2Vec2Processor
 
 
@@ -30,13 +30,7 @@ def prepare_dataset_hf(batch, processor):
 
 
 def prepare_dataset_custom(batch):
-    path = batch["path"]
-    speech, sampling_rate = torchaudio.load(path)
-    if sampling_rate != '16_000' or sampling_rate != '16000':
-        resampler = torchaudio.transforms.Resample(orig_freq=sampling_rate, new_freq=16_000)
-        batch["input_values"] = resampler.forward(speech.squeeze(0)).numpy()
-    else:
-        batch["speech"] = speech.squeeze(0).numpy()
+    batch["input_values"] = load_audio(batch["path"])
     batch["lengths"] = len(batch["input_values"])
     if 'sentence' in batch:
         batch["labels"] = batch["sentence"]

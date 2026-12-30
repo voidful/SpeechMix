@@ -9,6 +9,8 @@ Implementation of:
 [Improving Speech Translation by Understanding and Learning from the Auxiliary Text Translation Task](https://arxiv.org/abs/2107.05782) - ACL2021   
 [A General Multi-Task Learning Framework to Leverage Text Data for Speech to Text Tasks](https://arxiv.org/abs/2010.11338) - ICASSP 2021   
 
+[Examples](example) · [Python package](setup.py) · [Dependencies](requirements.txt) · [Tests](test)
+
 ## Installation
 
 ### pip install
